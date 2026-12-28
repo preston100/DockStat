@@ -20,6 +20,10 @@ enum DockLocator {
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
+    static func openAccessibilitySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
     // MARK: Dock preferences (cached; refreshed by `reloadPreferences`)
 
     private(set) static var edge: DockEdge = .bottom
@@ -88,15 +92,25 @@ enum DockLocator {
         }
     }
 
-    /// Estimate for a bottom Dock when Accessibility isn't granted yet: centred, height from
-    /// the screen's reserved area.
-    static func estimatedDockFrame(on screen: NSScreen) -> NSRect {
-        let reserved = screen.visibleFrame.minY - screen.frame.minY
-        let h = reserved > 20 ? reserved - 9 : 50
-        let w = screen.frame.width * 0.6
-        return NSRect(x: screen.frame.midX - w / 2,
-                      y: screen.frame.minY + max(0, (reserved - h) / 2),
-                      width: w, height: h)
+    private static var presenceCache: (present: Bool, time: TimeInterval) = (true, 0)
+
+    /// False while an app hides the Dock (full-screen video, games, kiosk-style apps).
+    /// Accessibility keeps reporting the Dock's normal frame for some of those, but the Dock's
+    /// own window leaves the screen, so that is what this looks for. Cached for a moment
+    /// because panels follow a moving Dock at 60 fps.
+    static func isDockWindowOnScreen() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - presenceCache.time < 0.1 { return presenceCache.present }
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else { return true }   // can't tell: trust Accessibility
+        let level = Int(CGWindowLevelForKey(.dockWindow))
+        let present = windows.contains {
+            ($0[kCGWindowOwnerPID as String] as? pid_t) == dock.processIdentifier
+                && ($0[kCGWindowLayer as String] as? Int) == level
+        }
+        presenceCache = (present, now)
+        return present
     }
 
     /// The screen the Dock belongs to. A hidden Dock sits just outside its screen's edge,

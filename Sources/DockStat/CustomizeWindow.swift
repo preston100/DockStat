@@ -19,7 +19,7 @@ final class CustomizeWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 360),
                              styleMask: [.titled, .closable, .fullSizeContentView],
                              backing: .buffered, defer: false)
             w.title = "Customize DockStat"
@@ -40,6 +40,7 @@ final class CustomizeWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         isOpen = false
+        window = nil   // a closed window's live tiles would keep redrawing
         onClose?()
     }
 }
@@ -80,7 +81,7 @@ struct CustomizeView: View {
         .padding(.horizontal, 24)
         .padding(.top, 20)
         .padding(.bottom, 18)
-        .frame(width: 640)
+        .frame(width: 680)
     }
 }
 
@@ -114,7 +115,7 @@ private struct MiniDesktop: View {
 
 /// A row of placeholder app icons standing in for the real Dock.
 private struct MiniDock: View {
-    private let colors: [Color] = [.blue, .green, .orange, .pink, .purple, .teal, .yellow, .gray]
+    private let colors: [Color] = [.blue, .green, .orange, .purple]
 
     var body: some View {
         HStack(spacing: 5) {

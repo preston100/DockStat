@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var hadAccess = DockLocator.hasAccess
     private var observers: Set<AnyCancellable> = []
+    private var presentationObserver: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         customizer = CustomizeWindowController(model: model, layout: layout)
@@ -64,6 +65,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(dockMayHaveChanged),
                        name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
+        // Full-screen apps, space switches and apps that hide the Dock: react right away
+        // instead of on the next sample.
+        ws.addObserver(self, selector: #selector(dockMayHaveHidden),
+                       name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(dockMayHaveHidden),
+                       name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        presentationObserver = NSApp.observe(\.currentSystemPresentationOptions) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.dockMayHaveHidden() }
+        }
+
         // Make room on the Dock if the user allowed it (no change if it already fits).
         // `open -a DockStat --args --fit-dock` forces a refit (same as the right-click menu item).
         let forceFit = CommandLine.arguments.contains("--fit-dock")
@@ -115,6 +126,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.panel.reposition()
         }
+    }
+
+    @objc private func dockMayHaveHidden() {
+        // Now, and again as the full-screen or Dock animation finishes.
+        for delay in [0, 0.3, 1.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.panel.reposition(animated: false)
+            }
+        }
+    }
+
+    /// Opening DockStat while it's running shows Settings: the only way in when the panels
+    /// (and their right-click menu) are hidden.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        settingsWindow.show()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -14,6 +14,7 @@ final class SidePanel: NSObject {
     private let glassHost: NSView
     private let model: StatsModel
     private var renderedKey = ""
+    private var cachedSize: NSSize?
     private let onClick: (PanelSide) -> Void
     private var isShown = false
 
@@ -75,15 +76,21 @@ final class SidePanel: NSObject {
         let key = "\(kinds)|\(thickness)|\(vertical)|\(AppSettings.shared.style)"
         if key != renderedKey {
             renderedKey = key
+            cachedSize = nil
             hosting.rootView = PanelView(model: model, kinds: kinds, thickness: thickness, vertical: vertical,
                                          onActivate: { [weak self] in
                                              guard let self else { return }
                                              self.onClick(self.side)
                                          })
         }
+        // Horizontal modules have fixed widths, so the size only changes with the key.
+        // (Measuring is the costly part when following the Dock at 60 fps.)
+        if let cachedSize { return cachedSize }
         let fit = hosting.fittingSize
-        return vertical ? NSSize(width: thickness, height: ceil(fit.height))
-                        : NSSize(width: ceil(fit.width), height: thickness)
+        if vertical { return NSSize(width: thickness, height: ceil(fit.height)) }
+        let size = NSSize(width: ceil(fit.width), height: thickness)
+        cachedSize = size
+        return size
     }
 
     /// Moves/resizes the panel. Small moves glide; big jumps (another screen) snap.
@@ -176,7 +183,9 @@ final class PanelController: NSObject {
     private var lastShownDock: NSRect?
 
     private var isFitting = false
-    private static let fitDoneKey = "didAutoFitDock"
+    /// Automatic fitting never shrinks the Dock below this share of the user's own size;
+    /// past that the panels step aside instead.
+    private static let smallestAutomaticFit: CGFloat = 0.7
     /// The icon size the user chose themselves. DockStat shrinks below it when needed but
     /// never grows the Dock past it.
     private static let preferredTileSizeKey = "preferredDockTileSize"
@@ -216,6 +225,14 @@ final class PanelController: NSObject {
         left = SidePanel(side: .left, model: model, menu: menu) { [weak self] in self?.toggleDetails(from: $0) }
         right = SidePanel(side: .right, model: model, menu: menu) { [weak self] in self?.toggleDetails(from: $0) }
 
+        // A wider style may no longer fit: refit shortly after the user settles on one.
+        AppSettings.shared.$style
+            .dropFirst()
+            .removeDuplicates()
+            .debounce(for: .seconds(0.8), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.refitIfAllowed() }
+            .store(in: &observers)
+
         // Layout, style and unit changes resize the panels (after the change has landed).
         AppSettings.shared.objectWillChange
             .receive(on: RunLoop.main)
@@ -253,62 +270,72 @@ final class PanelController: NSObject {
     }
 
     func reposition(animated: Bool = true) {
-        let edge = DockLocator.edge
-        let measured = DockLocator.visualDockFrame()
-        let fallbackScreen = NSScreen.main ?? NSScreen.screens.first
-        guard let dock = measured ?? fallbackScreen.map(DockLocator.estimatedDockFrame(on:)),
-              let screen = measured.flatMap(DockLocator.screen(for:)) ?? fallbackScreen else { return }
+        // No Dock to sit beside: it is restarting, or Accessibility isn't allowed yet.
+        // Guessing a position would risk covering Dock icons.
+        guard let dock = DockLocator.visualDockFrame(), let screen = DockLocator.screen(for: dock) else {
+            stepAside()
+            return
+        }
 
-        // Is the Dock showing? (Auto-hide slides it off the screen edge.)
-        let shown = measured == nil || DockLocator.visibleFraction(of: dock, on: screen) > 0.5
-        if shown && DockLocator.visibleFraction(of: dock, on: screen) > 0.95 { lastShownDock = dock }
+        // Is the Dock showing? Auto-hide slides it off the screen edge; full-screen apps may
+        // take its window away while Accessibility still reports the usual frame.
+        let fraction = DockLocator.visibleFraction(of: dock, on: screen)
+        let hiddenByApp = !NSApp.currentSystemPresentationOptions
+            .isDisjoint(with: [.hideDock, .autoHideDock, .fullScreen])
+        let shown = fraction > 0.5 && (DockLocator.autohide || DockLocator.isDockWindowOnScreen())
+        if shown && fraction > 0.95 { lastShownDock = dock }
 
         // Keep the panels where they are while the pointer is on them or details are open,
         // even if an auto-hiding Dock slides away underneath.
         var anchor = dock
         if !shown {
-            if (isPointerOverPanels || isShowingDetails), let last = lastShownDock {
-                anchor = last
-            } else {
-                left.hide(animated: false)
-                right.hide(animated: false)
+            guard DockLocator.autohide, !hiddenByApp, isPointerOverPanels || isShowingDetails,
+                  let last = lastShownDock else {
+                stepAside()
                 return
             }
+            anchor = last
         }
 
-        let vertical = edge.isVertical
-        let thickness = vertical ? anchor.width : anchor.height
-        let s = sizes(thickness: thickness, vertical: vertical)
-        let frames = panelFrames(dock: anchor, screen: screen, sizes: s, edge: edge)
+        let edge = DockLocator.edge
+        let thickness = edge.isVertical ? anchor.width : anchor.height
+        let s = sizes(thickness: thickness, vertical: edge.isVertical)
+        guard let frames = panelFrames(dock: anchor, screen: screen, sizes: s, edge: edge) else {
+            stepAside()   // no room beside the Dock: never cover its icons
+            return
+        }
 
         if let f = frames.left { left.place(f, animated: animated) } else { left.hide(animated: animated) }
         if let f = frames.right { right.place(f, animated: animated) } else { right.hide(animated: animated) }
     }
 
-    /// Hug the Dock's ends; never run off the screen (if the Dock is too long, Fit Dock fixes it).
+    /// Hides both panels at once, along with any open details.
+    private func stepAside() {
+        popover?.close()
+        left.hide(animated: false)
+        right.hide(animated: false)
+    }
+
+    /// Where the panels go at the Dock's two ends, or nil when either one wouldn't fit
+    /// between the Dock and the screen edge (e.g. a full Dock on a vertical monitor).
     private func panelFrames(dock: NSRect, screen: NSScreen, sizes s: (left: NSSize, right: NSSize),
-                             edge: DockEdge) -> (left: NSRect?, right: NSRect?) {
-        let sf = screen.frame
+                             edge: DockEdge) -> (left: NSRect?, right: NSRect?)? {
+        let hasLeft = s.left != .zero, hasRight = s.right != .zero
+        let l, r: NSRect
         switch edge {
         case .bottom:
-            let l: NSRect? = s.left.width > 0 ? NSRect(
-                x: max(sf.minX + edgeMargin, dock.minX - gap - s.left.width),
-                y: dock.minY, width: s.left.width, height: s.left.height) : nil
-            let r: NSRect? = s.right.width > 0 ? NSRect(
-                x: min(sf.maxX - edgeMargin - s.right.width, dock.maxX + gap),
-                y: dock.minY, width: s.right.width, height: s.right.height) : nil
-            return (l, r)
+            l = NSRect(x: dock.minX - gap - s.left.width, y: dock.minY, width: s.left.width, height: s.left.height)
+            r = NSRect(x: dock.maxX + gap, y: dock.minY, width: s.right.width, height: s.right.height)
+            if hasLeft && l.minX < screen.frame.minX + edgeMargin { return nil }
+            if hasRight && r.maxX > screen.frame.maxX - edgeMargin { return nil }
         case .left, .right:
             // Above and below the Dock, kept under the menu bar.
-            let top = screen.visibleFrame.maxY - edgeMargin
-            let l: NSRect? = s.left.height > 0 ? NSRect(
-                x: dock.minX, y: min(top - s.left.height, dock.maxY + gap),
-                width: s.left.width, height: s.left.height) : nil
-            let r: NSRect? = s.right.height > 0 ? NSRect(
-                x: dock.minX, y: max(sf.minY + edgeMargin, dock.minY - gap - s.right.height),
-                width: s.right.width, height: s.right.height) : nil
-            return (l, r)
+            l = NSRect(x: dock.minX, y: dock.maxY + gap, width: s.left.width, height: s.left.height)
+            r = NSRect(x: dock.minX, y: dock.minY - gap - s.right.height, width: s.right.width, height: s.right.height)
+            if hasLeft && l.maxY > screen.visibleFrame.maxY - edgeMargin { return nil }
+            if hasRight && r.minY < screen.frame.minY + edgeMargin { return nil }
         }
+        return (hasLeft ? l : nil, hasRight ? r : nil)
     }
 
     // MARK: Following an auto-hiding Dock
@@ -338,9 +365,9 @@ final class PanelController: NSObject {
         for screen in NSScreen.screens where screen.frame.insetBy(dx: -1, dy: -1).contains(p) {
             let f = screen.frame
             switch edge {
-            case .bottom: near = p.y <= f.minY + 6
-            case .left: near = p.x <= f.minX + 6
-            case .right: near = p.x >= f.maxX - 7
+            case .bottom: near = near || p.y <= f.minY + 6
+            case .left: near = near || p.x <= f.minX + 6
+            case .right: near = near || p.x >= f.maxX - 7
             }
         }
         // Over the Dock or a panel: the Dock may hide when the pointer leaves.
@@ -372,8 +399,10 @@ final class PanelController: NSObject {
         let d = UserDefaults.standard
         let current = DockLocator.tileSize
         let lastSet = d.integer(forKey: Self.lastSetTileSizeKey)
-        if d.object(forKey: Self.preferredTileSizeKey) == nil || (lastSet != 0 && current != lastSet) {
-            // First run, or the user resized the Dock in System Settings since we last did.
+        // What the size should be if nobody but DockStat touched it.
+        let expected = lastSet != 0 ? lastSet : d.integer(forKey: Self.preferredTileSizeKey)
+        if current != expected {
+            // First run, or the user resized the Dock in System Settings.
             d.set(current, forKey: Self.preferredTileSizeKey)
             d.removeObject(forKey: Self.lastSetTileSizeKey)
         }
@@ -399,52 +428,47 @@ final class PanelController: NSObject {
         return (vertical ? dock.height : dock.width, max(200, half * 2), thickness)
     }
 
-    /// Shrinks the Dock icon size until both panels fit beside it.
-    /// Automatic mode only acts when the Dock actually collides with the panels.
-    func fitDockIfNeeded(automatic: Bool) {
+    /// Resizes the Dock's icons so both panels fit beside it: shrinking if needed, growing back
+    /// toward the user's own size when there's room. Automatic fitting won't shrink the Dock a
+    /// lot (the size applies to every display); the panels hide instead.
+    private func fitDock(automatic: Bool) {
         guard !isFitting, let fit = dockFit() else { return }
-        if automatic && UserDefaults.standard.bool(forKey: Self.fitDoneKey) { return }
-        if automatic && fit.length <= fit.maxLength {
-            UserDefaults.standard.set(true, forKey: Self.fitDoneKey)
-            return
-        }
-        _ = preferredTileSize   // records the user's own size before we change anything
-        isFitting = true
+        let preferred = preferredTileSize   // also records the user's own size before we change it
         // When the Dock is capped by the screen, the preference is bigger than what's drawn,
         // so start from the drawn size (thickness minus padding).
         let padding: CGFloat = DockLocator.edge.isVertical ? 3 : 10
-        let startTile = min(DockLocator.tileSize, Int(fit.thickness - padding), preferredTileSize)
-        step(tile: startTile, attempt: 0)
+        let drawn = min(DockLocator.tileSize, Int(fit.thickness - padding), preferred)
+        let smallest = automatic ? max(16, Int((CGFloat(preferred) * Self.smallestAutomaticFit).rounded(.up))) : 16
+        if fit.length > fit.maxLength,
+           CGFloat(drawn) * fit.maxLength / fit.length < CGFloat(smallest) { return }
+        isFitting = true
+        step(tile: drawn, smallest: smallest, original: DockLocator.tileSize, attempt: 0)
     }
 
     /// Converges on the largest icon size whose Dock still fits.
     /// Dock length ≈ icons × pitch, so it scales close to linearly with icon size.
-    private func step(tile: Int, attempt: Int) {
+    private func step(tile: Int, smallest: Int, original: Int, attempt: Int) {
         reposition()
-        guard attempt < 6, let fit = dockFit() else { finishFitting(); return }
+        guard let fit = dockFit() else { isFitting = false; return }
+        let fits = fit.length <= fit.maxLength
 
         let preferred = preferredTileSize
         let onePitch = fit.length / max(1, CGFloat(tile))
-        if fit.length <= fit.maxLength && (fit.length + onePitch > fit.maxLength || tile >= preferred) {
-            finishFitting(); return
-        }
-
         var newTile = Int((CGFloat(tile) * fit.maxLength / fit.length).rounded(.down))
-        newTile = max(16, min(preferred, newTile))
-        if newTile == tile {
-            newTile = fit.length > fit.maxLength ? tile - 1 : tile
-            if newTile == tile { finishFitting(); return }
+        newTile = max(smallest, min(preferred, newTile))
+        if newTile == tile && !fits { newTile = tile - 1 }
+
+        let settled = fits && (fit.length + onePitch > fit.maxLength || tile >= preferred || newTile <= tile)
+        if settled || attempt >= 6 || newTile < smallest {
+            isFitting = false
+            // Couldn't make it fit: don't leave the Dock smaller for nothing.
+            if !fits && DockLocator.tileSize != original { setDockTileSize(original) }
+            return
         }
         setDockTileSize(newTile)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            self?.step(tile: newTile, attempt: attempt + 1)
+            self?.step(tile: newTile, smallest: smallest, original: original, attempt: attempt + 1)
         }
-    }
-
-    private func finishFitting() {
-        isFitting = false
-        UserDefaults.standard.set(true, forKey: Self.fitDoneKey)
-        reposition()
     }
 
     @objc private func fitDockFromMenu() {
@@ -452,12 +476,15 @@ final class PanelController: NSObject {
             DockLocator.requestAccessIfNeeded()
             return
         }
-        fitDockIfNeeded(automatic: false)
+        fitDock(automatic: false)
     }
 
     @objc private func restoreDockFromMenu() {
         let original = preferredTileSize
         guard original > 0 else { return }
+        // The user wants their own size: don't shrink it again at the next launch.
+        AppSettings.shared.autoFitDock = false
+        guard DockLocator.tileSize != original else { return }
         setDockTileSize(original)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.reposition() }
     }
@@ -551,7 +578,7 @@ final class PanelController: NSObject {
     func refitIfAllowed() {
         let settings = AppSettings.shared
         guard settings.autoFitDock, settings.didOnboard, DockLocator.hasAccess else { return }
-        fitDockIfNeeded(automatic: false)
+        fitDock(automatic: true)
     }
 
     /// On quit (if enabled): put the Dock back to the user's own icon size, if we changed it.
@@ -586,6 +613,10 @@ final class PanelController: NSObject {
 
 extension PanelController: NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
+        // When switching sides, the old popover finishes closing after the new one opened;
+        // leave the new one's monitors alone.
+        guard notification.object as? NSPopover === popover else { return }
         removeDismissMonitors()
+        popover = nil   // otherwise its hidden view keeps redrawing on every sample
     }
 }

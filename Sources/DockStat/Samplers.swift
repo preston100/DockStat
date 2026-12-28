@@ -60,39 +60,52 @@ enum BatterySampler {
 /// Bytes/second down and up across physical interfaces (en*), from the kernel's
 /// per-interface counters. Loopback and VPN tunnels are skipped to avoid double counting.
 final class NetworkSampler {
-    private var lastIn: UInt64 = 0
-    private var lastOut: UInt64 = 0
-    private var lastTime: TimeInterval = 0
+    private struct Counters { var down: UInt32; var up: UInt32 }
+    private var previous: [String: Counters] = [:]
+    private var previousTime: TimeInterval = 0
+    /// Not sampled for this long (stat hidden, Mac asleep): start over instead of averaging.
+    private static let staleAfter: TimeInterval = 20
 
     func sample() -> (down: Double, up: Double)? {
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = now - previousTime
+        guard previous.isEmpty || dt >= minimumSampleInterval else { return nil }
+
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
 
-        var totalIn: UInt64 = 0
-        var totalOut: UInt64 = 0
+        var current: [String: Counters] = [:]
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let ifa = ptr {
             let entry = ifa.pointee
+            let name = String(cString: entry.ifa_name)
             if let addr = entry.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
-               let data = entry.ifa_data,
-               String(cString: entry.ifa_name).hasPrefix("en") {
+               let data = entry.ifa_data, name.hasPrefix("en") {
                 let d = data.assumingMemoryBound(to: if_data.self).pointee
-                totalIn += UInt64(d.ifi_ibytes)
-                totalOut += UInt64(d.ifi_obytes)
+                current[name] = Counters(down: d.ifi_ibytes, up: d.ifi_obytes)
             }
             ptr = entry.ifa_next
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        defer { lastIn = totalIn; lastOut = totalOut; lastTime = now }
-        guard lastTime > 0, now > lastTime else { return nil }
+        defer { previous = current; previousTime = now }
+        guard !previous.isEmpty, dt < Self.staleAfter else { return nil }
 
-        let dt = now - lastTime
-        // Counters are 32-bit per interface and can wrap; a negative delta just reads as 0.
-        let down = totalIn >= lastIn ? Double(totalIn - lastIn) / dt : 0
-        let up = totalOut >= lastOut ? Double(totalOut - lastOut) / dt : 0
-        return (down, up)
+        // Compare each interface with itself, so plugging in an adapter that already has
+        // traffic on its counter doesn't show up as a spike.
+        var down = 0.0, up = 0.0
+        for (name, counters) in current {
+            guard let before = previous[name] else { continue }
+            down += Self.delta(counters.down, before.down)
+            up += Self.delta(counters.up, before.up)
+        }
+        return (down / dt, up / dt)
+    }
+
+    /// Counters are 32-bit and wrap every 4 GB. A huge step means the interface was reset.
+    static func delta(_ now: UInt32, _ before: UInt32) -> Double {
+        let d = now &- before
+        return d < UInt32.max / 2 ? Double(d) : 0
     }
 }
 

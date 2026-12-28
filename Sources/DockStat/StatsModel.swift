@@ -4,7 +4,7 @@ import Combine
 /// Latest readings plus short histories, published to the panels, the Customize window
 /// and the details popover.
 final class StatsModel: ObservableObject {
-    /// Samples kept for graphs: 60 × 2 s = 2 minutes.
+    /// Samples kept for graphs: 60 × 2 s = 2 minutes at the default update rate.
     static let historyLength = 60
 
     @Published var cpu: Double = 0
@@ -87,9 +87,10 @@ final class StatsModel: ObservableObject {
                     Self.push(net.down, into: &self.netDownHistory)
                     Self.push(net.up, into: &self.netUpHistory)
                 }
-                if let temp {
-                    self.temperature = temp
-                    Self.push(temp, into: &self.tempHistory)
+                if let temp { self.temperature = temp }
+                // Read every other tick but plotted on every one, so all graphs share a time axis.
+                if want.contains(.temperature), let t = self.temperature {
+                    Self.push(t, into: &self.tempHistory)
                 }
                 if let battery { self.battery = battery }
                 if let disk { self.diskUsedPercent = disk }

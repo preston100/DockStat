@@ -4,6 +4,7 @@ import SwiftUI
 /// The Settings window: tile style, units, refresh rate, launch at login, and Dock tools.
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    private let access = AccessWatcher()
     private let model: StatsModel
     private let layout: LayoutStore
     var onCustomize: () -> Void = {}
@@ -21,36 +22,42 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         AppSettings.shared.refreshLoginItemState()
         if window == nil {
             let view = SettingsView(
-                model: model, layout: layout,
+                model: model, layout: layout, access: access,
                 onCustomize: { [weak self] in self?.onCustomize() },
                 onFitDock: { [weak self] in self?.onFitDock() },
                 onRestoreDock: { [weak self] in self?.onRestoreDock() })
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
+            // Scrolls instead of running off the bottom of small displays.
+            let room = (NSScreen.main?.visibleFrame.height ?? 900) - 60
+            let height = min(SettingsView.fullHeight, room)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: height),
                              styleMask: [.titled, .closable],
                              backing: .buffered, defer: false)
             w.title = "DockStat Settings"
             w.isReleasedWhenClosed = false
             w.delegate = self
-            let host = NSHostingController(rootView: view)
-            host.sizingOptions = .preferredContentSize
-            w.contentViewController = host
+            w.contentView = NSHostingView(rootView: view.frame(width: 520, height: height))
             w.center()
             window = w
         }
+        access.start()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
+        access.stop()
+        window = nil   // a closed window's live preview would keep redrawing
         onClose()
     }
 }
 
 struct SettingsView: View {
+    static let fullHeight: CGFloat = 850
     @ObservedObject var model: StatsModel
     @ObservedObject var layout: LayoutStore
     @ObservedObject var settings = AppSettings.shared
     @ObservedObject var updates = UpdateChecker.shared
+    @ObservedObject var access: AccessWatcher
     let onCustomize: () -> Void
     let onFitDock: () -> Void
     let onRestoreDock: () -> Void
@@ -60,6 +67,20 @@ struct SettingsView: View {
             Section {
                 SettingsPreview(model: model, layout: layout)
                     .listRowInsets(EdgeInsets())
+            }
+
+            if !access.granted {
+                Section {
+                    LabeledContent {
+                        Button("Allow…") {
+                            DockLocator.requestAccessIfNeeded()
+                            DockLocator.openAccessibilitySettings()
+                        }
+                    } label: {
+                        Text("Accessibility is off")
+                        Text("The panels stay hidden until DockStat may read where your Dock is.")
+                    }
+                }
             }
 
             Section("Appearance") {
@@ -117,7 +138,7 @@ struct SettingsView: View {
             } header: {
                 Text("Layout")
             } footer: {
-                Text("Fit Dock shrinks or grows your Dock icons so the panels sit beside it, never above the size you chose.")
+                Text("The panels hide when the Dock leaves no room for them or an app hides the Dock. Fit Dock resizes your Dock icons to make room, never above the size you chose. To get back here while the panels are hidden, open DockStat again.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -138,8 +159,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

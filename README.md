@@ -44,7 +44,7 @@ style, so they look like they came with macOS.
 - **Drag-and-drop layout:** choose which stats sit on each side of the Dock (up to 3 per side).
 - **Click for details:** 2-minute graphs, per-core CPU (efficiency and performance cores), memory pressure and breakdown, battery health, cycle count and power draw, disk space.
 - **Four tile styles:** Numbers, Bars, Rings and Graph. °C or °F.
-- **Stays out of the way:** follows an auto-hiding Dock, hides in full-screen apps, and moves with the Dock between displays.
+- **Stays out of the way:** follows an auto-hiding Dock, hides in full-screen apps, moves with the Dock between displays, and never covers Dock icons: if there's no room, the panels hide.
 - **Makes room on your Dock** (only if you allow it) and can put it back when you quit.
 - **Lightweight:** about **0.8% CPU and 17 MB of memory** on an M4 MacBook Air, updating every 2 seconds.
 - Launch at login, VoiceOver labels, and a welcome screen that explains every permission before asking.
@@ -100,6 +100,11 @@ This builds DockStat, installs it in `~/Applications` and launches it.
 | **Right-click** a panel | Customize Layout, Settings, Fit Dock, Restore My Dock Size, Quit |
 | **Customize Layout…** | Drag stats between the left side, the right side and the tray |
 | **Settings…** | Tile style, °C/°F, update rate, launch at login, Dock options |
+
+### If the panels aren't there
+
+They hide when an app hides the Dock or when the Dock leaves no room for them, such as a full Dock on a
+vertical monitor. **Open DockStat again** to get to Settings, where **Fit Dock** can make room.
 
 ### Permissions
 

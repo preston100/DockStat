@@ -15,12 +15,15 @@ struct CoreUsage: Identifiable {
 
 final class PerCoreSampler {
     private var previous: [[UInt32]] = []
+    private var previousTime: TimeInterval = 0
 
     /// Efficiency cores come first in the kernel's numbering on Apple Silicon.
     let efficiencyCount: Int = sysctlInt("hw.perflevel1.logicalcpu") ?? 0
     let performanceCount: Int = sysctlInt("hw.perflevel0.logicalcpu") ?? 0
 
     func sample() -> [CoreUsage]? {
+        let time = ProcessInfo.processInfo.systemUptime
+        guard previous.isEmpty || time - previousTime >= minimumSampleInterval else { return nil }
         var cpuCount: natural_t = 0
         var info: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
@@ -38,7 +41,7 @@ final class PerCoreSampler {
             let base = cpu * stride
             current.append((0..<stride).map { UInt32(bitPattern: info[base + $0]) })
         }
-        defer { previous = current }
+        defer { previous = current; previousTime = time }
         guard previous.count == current.count else { return nil }
 
         return current.indices.map { i in
