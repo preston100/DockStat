@@ -25,7 +25,7 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
             window = w
         }
         access.start()
-        NSApp.activate(ignoringOtherApps: true)
+        AppFocus.take()
         window?.makeKeyAndOrderFront(nil)
     }
 
@@ -35,6 +35,7 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         access.stop()
+        AppFocus.giveBack()
         AppSettings.shared.didOnboard = true
         onFinish()
     }

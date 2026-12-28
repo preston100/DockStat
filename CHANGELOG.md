@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Closing Settings, Customize or the details gives focus back to the app you were using.
+- Window managers such as Rectangle can no longer move the panels away from the Dock.
+
 ## 1.0.1
 
 Panels

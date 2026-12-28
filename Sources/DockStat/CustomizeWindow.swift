@@ -34,12 +34,13 @@ final class CustomizeWindowController: NSObject, NSWindowDelegate {
         }
         isOpen = true
         model.resetSlowTimers()
-        NSApp.activate(ignoringOtherApps: true)
+        AppFocus.take()
         window?.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
         isOpen = false
+        AppFocus.giveBack()
         window = nil   // a closed window's live tiles would keep redrawing
         onClose?()
     }

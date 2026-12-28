@@ -40,12 +40,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             window = w
         }
         access.start()
-        NSApp.activate(ignoringOtherApps: true)
+        AppFocus.take()
         window?.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
         access.stop()
+        AppFocus.giveBack()
         window = nil   // a closed window's live preview would keep redrawing
         onClose()
     }

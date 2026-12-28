@@ -9,7 +9,7 @@ enum PanelSide { case left, right }
 /// One borderless glass panel. Two of these flank the Dock.
 final class SidePanel: NSObject {
     let side: PanelSide
-    let window: NSPanel
+    let window: PanelWindow
     let hosting: NSHostingView<PanelView>
     private let glassHost: NSView
     private let model: StatsModel
@@ -28,7 +28,7 @@ final class SidePanel: NSObject {
         hosting = NSHostingView(rootView: PanelView(model: model, kinds: [], thickness: 50, vertical: false))
         hosting.translatesAutoresizingMaskIntoConstraints = true
 
-        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 150, height: 50),
+        window = PanelWindow(contentRect: NSRect(x: 0, y: 0, width: 150, height: 50),
                          styleMask: [.borderless, .nonactivatingPanel],
                          backing: .buffered, defer: false)
         window.isOpaque = false
@@ -96,18 +96,8 @@ final class SidePanel: NSObject {
     /// Moves/resizes the panel. Small moves glide; big jumps (another screen) snap.
     func place(_ frame: NSRect, animated: Bool) {
         let old = window.frame
-        if old != frame {
-            let distance = hypot(old.midX - frame.midX, old.midY - frame.midY)
-            if animated && isShown && distance < 400 {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.25
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    window.animator().setFrame(frame, display: true)
-                }
-            } else {
-                window.setFrame(frame, display: true)
-            }
-        }
+        let distance = hypot(old.midX - frame.midX, old.midY - frame.midY)
+        window.move(to: frame, animated: animated && isShown && distance < 400)
         hosting.frame = NSRect(origin: .zero, size: frame.size)
         let radius = min(frame.width, frame.height) * 0.36
         if #available(macOS 26.0, *), let glass = glassHost as? NSGlassEffectView {
@@ -530,7 +520,7 @@ final class PanelController: NSObject {
         case .left: edge = .maxX
         case .right: edge = .minX
         }
-        NSApp.activate(ignoringOtherApps: true)
+        AppFocus.take()
         p.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
         installDismissMonitors()
         // Sample immediately (now that the popover counts as open) so every card fills in.
@@ -617,6 +607,7 @@ extension PanelController: NSPopoverDelegate {
         // leave the new one's monitors alone.
         guard notification.object as? NSPopover === popover else { return }
         removeDismissMonitors()
+        AppFocus.giveBack()
         popover = nil   // otherwise its hidden view keeps redrawing on every sample
     }
 }
